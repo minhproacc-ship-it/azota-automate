@@ -1,0 +1,13 @@
+PROBE2-START
+A1: AAA\X
+A2: BBB\\X
+A3: CCC\tX
+A4: DDD\nX
+A5: EEE\"X
+A6: FFF\/X
+A7: GGG\`X
+A8: HHH\|X
+A9: III\'X
+A10: JJJ\!X
+A11: regex /\s+/g and /\^abc/
+PROBE2-END
