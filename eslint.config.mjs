@@ -37,6 +37,8 @@ export default [
         HTMLTextAreaElement: "readonly",
         performance: "readonly",
         requestAnimationFrame: "readonly",
+        Promise: "readonly",
+        AbortController: "readonly",
       },
       ecmaVersion: 2022,
     },

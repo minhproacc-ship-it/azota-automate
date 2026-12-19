@@ -1,7 +1,7 @@
 {
   "name": "azota-god-mode",
-  "version": "15.3.0",
-  "description": "Tampermonkey userscript for automating online exams on azota.vn",
+  "version": "15.4.0",
+  "description": "Tampermonkey userscript for automating online exams on azota.vn (ai-builtin: AI Auto Answer with free AI API keys)",
   "main": "src/azota-god-mode.user.js",
   "scripts": {
     "lint": "eslint src/",

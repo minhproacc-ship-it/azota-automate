@@ -33,7 +33,9 @@
     "isFinite": "readonly",
     "RegExp": "readonly",
     "Error": "readonly",
-    "Node": "readonly"
+    "Node": "readonly",
+    "Promise": "readonly",
+    "AbortController": "readonly"
   },
   "rules": {
     "no-unused-vars": "warn",
