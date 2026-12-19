@@ -2,8 +2,8 @@
 // @name         Azota AI Auto Answer
 // @namespace    https://github.com/minhproacc-ship-it/azota-automate
 // @run-at       document-end
-// @version      1.1.0
-// @description  AI tự giải bài thi azota.vn: dán API key AI free (Gemini / Groq / OpenRouter / Custom) vào panel 🤖 → AI đọc đề, giải và điền đáp án (trắc nghiệm / Đúng-Sai / tự luận). Cài riêng lẻ được, không cần God Mode.
+// @version      1.2.0
+// @description  AI tự giải bài thi azota.vn: dán API key AI free (Gemini / Groq / OpenRouter / Custom), CHỌN MODEL trong dropdown (tự tải danh sách model theo key) → AI đọc đề, giải và điền đáp án (trắc nghiệm / Đúng-Sai / tự luận). Câu lỗi tự thử lại + model dự phòng. Cài riêng lẻ được, không cần God Mode.
 // @author       Skappa & Nexus Agent
 // @match        *://*.azota.vn/*
 // @grant        none
@@ -15,8 +15,10 @@
   // ==========================================================
   // AI Auto Answer (standalone) — nhánh ai-builtin
   // Dán API key AI free (Gemini / Groq / OpenRouter / Custom
-  // OpenAI-compatible) vào panel 🤖 → 🔌 TEST kiểm tra key →
-  // 🤖 AI ANSWER để AI tự giải và điền đáp án.
+  // OpenAI-compatible) vào panel 🤖 → chọn model trong dropdown (tự tải
+  // danh sách model theo key) → 🔌 TEST kiểm tra key → 🤖 AI ANSWER để AI
+  // tự giải và điền đáp án; câu lỗi/bị bỏ sót sẽ được thử lại và đổi sang
+  // model dự phòng nếu cần.
   // Hướng dẫn lấy key free: docs/ai-builtin.md
   // Dùng được độc lập; cài kèm God Mode v15.4+ cũng không xung đột.
   // ==========================================================
@@ -24,7 +26,36 @@
   const CFG_KEY = "azota_ai_cfg";
   const DEFAULT_MODELS = {
     gemini: "gemini-2.0-flash",
-    groq: "qwen/qwen3-32b",
+    groq: "openai/gpt-oss-120b",
+    openrouter: "meta-llama/llama-3.3-70b-instruct:free",
+    custom: "",
+  };
+  // Danh sách model dựng sẵn (hiện ngay khi chưa tải được danh sách trực tiếp từ API)
+  const STATIC_MODELS = {
+    gemini: [
+      "gemini-2.0-flash",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-pro",
+    ],
+    groq: [
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+      "qwen/qwen3-32b",
+      "llama-3.3-70b-versatile",
+      "llama-3.1-8b-instant",
+      "moonshotai/kimi-k2-instruct",
+    ],
+    openrouter: [
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "deepseek/deepseek-chat-v3-0324:free",
+    ],
+    custom: [],
+  };
+  // Model dự phòng cho lượt 3: nhẹ, ổn định, dùng khi câu còn sót sau 2 lượt
+  const FALLBACK_MODELS = {
+    gemini: "gemini-2.5-flash",
+    groq: "openai/gpt-oss-20b",
     openrouter: "meta-llama/llama-3.3-70b-instruct:free",
     custom: "",
   };
@@ -161,7 +192,7 @@
   panel.id = "azota-ai-panel";
   panel.innerHTML = `
       <div class="aai-title" id="aai-header">
-          <span>🤖 AZOTA AI <span class="aai-ver">v1.1.0</span></span>
+          <span>🤖 AZOTA AI <span class="aai-ver">v1.2.0</span></span>
           <button type="button" class="aai-hide" id="aai-hide" title="Ẩn panel (mở lại bằng nút 🤖 dưới góc phải)">✕</button>
       </div>
 
@@ -183,7 +214,8 @@
 
       <span class="aai-section">Model</span>
       <div class="aai-row">
-          <input type="text" id="aai-model" class="aai-input" placeholder="Model (trống = mặc định)" autocomplete="off" spellcheck="false">
+          <select id="aai-model" class="aai-input"></select>
+          <button type="button" class="aai-eye" id="aai-model-refresh" title="Tải danh sách model từ API theo key">⟳</button>
       </div>
       <div class="aai-row" id="aai-url-row" style="display:none">
           <input type="text" id="aai-url" class="aai-input" placeholder="Base URL (Custom): https://.../v1" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -437,6 +469,116 @@
     el.className = cls || "";
   }
 
+  // ---------- 4b. Model picker (dropdown, tự tải danh sách model theo key) ----------
+  async function fetchModels(cfg) {
+    const provider = cfg.provider || "gemini";
+    const key = (cfg.key || "").trim();
+    try {
+      if (provider === "groq") {
+        if (!key) return [];
+        const r = await fetch("https://api.groq.com/openai/v1/models", {
+          method: "GET",
+          headers: { Authorization: "Bearer " + key },
+        });
+        if (!r.ok) return [];
+        const d = await r.json();
+        return (d.data || []).map((m) => String(m.id || "")).sort();
+      }
+      if (provider === "openrouter") {
+        const r = await fetch("https://openrouter.ai/api/v1/models", {
+          method: "GET",
+        });
+        if (!r.ok) return [];
+        const d = await r.json();
+        return (d.data || [])
+          .map((m) => String(m.id || ""))
+          .filter((id) => /:free$/i.test(id))
+          .sort();
+      }
+      if (provider === "gemini") {
+        if (!key) return [];
+        const r = await fetch(
+          "https://generativelanguage.googleapis.com/v1beta/models?key=" +
+            encodeURIComponent(key),
+          { method: "GET" },
+        );
+        if (!r.ok) return [];
+        const d = await r.json();
+        return (d.models || [])
+          .map((m) => String(m.name || "").replace(/^models\//, ""))
+          .filter(
+            (n) =>
+              /gemini/i.test(n) && !/embedding|aqa|tts|image|audio|veo/i.test(n),
+          );
+      }
+    } catch {
+      /* ignore */
+    }
+    return [];
+  }
+
+  function populateModelSelect(models, keep) {
+    const sel = document.getElementById("aai-model");
+    if (!sel) return;
+    const provider =
+      (document.getElementById("aai-provider")?.value || "gemini").trim() ||
+      "gemini";
+    const def = DEFAULT_MODELS[provider] || "";
+    const list = (
+      models && models.length ? models : STATIC_MODELS[provider] || []
+    ).slice();
+    const current =
+      keep !== undefined
+        ? keep
+        : sel.value && sel.value !== "__custom__"
+          ? sel.value
+          : "";
+    sel.innerHTML = "";
+    const optDef = document.createElement("option");
+    optDef.value = "";
+    optDef.textContent = def ? "(mặc định) " + def : "(mặc định)";
+    sel.appendChild(optDef);
+    if (current && current !== def && !list.includes(current)) {
+      list.unshift(current);
+    }
+    list.forEach((m) => {
+      const o = document.createElement("option");
+      o.value = m;
+      o.textContent = m;
+      sel.appendChild(o);
+    });
+    const optCustom = document.createElement("option");
+    optCustom.value = "__custom__";
+    optCustom.textContent = "✏️ Nhập model khác...";
+    sel.appendChild(optCustom);
+    sel.value = current && list.includes(current) ? current : "";
+  }
+
+  function bindModelSelect() {
+    const sel = document.getElementById("aai-model");
+    if (!sel || sel.dataset.bound) return;
+    sel.dataset.bound = "1";
+    sel.addEventListener("change", () => {
+      if (sel.value !== "__custom__") return;
+      const m = (prompt("Nhập tên model (vd: qwen/qwen3-32b):", "") || "").trim();
+      if (m) {
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        sel.insertBefore(o, sel.querySelector('option[value="__custom__"]'));
+        sel.value = m;
+      } else {
+        sel.value = "";
+      }
+    });
+  }
+
+  async function refreshModelList(live) {
+    let list = [];
+    if (live) list = await fetchModels(readCfg(false));
+    populateModelSelect(list);
+  }
+
   // ---------- 5. Config ----------
   function readCfg(save) {
     const cfg = {
@@ -444,7 +586,10 @@
         (document.getElementById("aai-provider")?.value || "gemini").trim() ||
         "gemini",
       key: (document.getElementById("aai-key")?.value || "").trim(),
-      model: (document.getElementById("aai-model")?.value || "").trim(),
+      model: (() => {
+        const v = (document.getElementById("aai-model")?.value || "").trim();
+        return v === "__custom__" ? "" : v;
+      })(),
       url: (document.getElementById("aai-url")?.value || "").trim(),
     };
     if (save) localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
@@ -454,22 +599,16 @@
   function syncUI() {
     const provider =
       document.getElementById("aai-provider")?.value || "gemini";
-    const modelInput = document.getElementById("aai-model");
     const urlRow = document.getElementById("aai-url-row");
     const note = document.getElementById("aai-note");
     const hints = {
-      gemini: "Key free tại aistudio.google.com → Get API key (model mặc định gemini-2.0-flash)",
-      groq: "Key free tại console.groq.com → API Keys · bị 429 thì script tự nghỉ & thử lại",
+      gemini: "Key free tại aistudio.google.com → Get API key · chọn model trong danh sách",
+      groq: "Key free tại console.groq.com → API Keys · chọn model (gpt-oss-120b mạnh nhất) · 429 tự nghỉ & thử lại",
       openrouter: "Key free tại openrouter.ai/keys · chọn model có đuôi :free",
-      custom: "Điền Base URL (vd https://api.openai.com/v1) + API key + model",
+      custom: "Điền Base URL (vd https://api.openai.com/v1) + API key + chọn/nhập model",
     };
-    const placeholders = {
-      gemini: "Model (trống = gemini-2.0-flash)",
-      groq: "Model (trống = qwen/qwen3-32b)",
-      openrouter: "Model (trống = llama-3.3-70b:free)",
-      custom: "Model (vd gpt-4o-mini, qwen2.5:7b...)",
-    };
-    if (modelInput) modelInput.placeholder = placeholders[provider] || "";
+    // Nạp danh sách model tĩnh (không giữ lựa chọn cũ khi đổi provider)
+    populateModelSelect(null, "");
     if (urlRow)
       urlRow.style.display = provider === "custom" ? "block" : "none";
     if (note) note.textContent = hints[provider] || "";
@@ -502,9 +641,25 @@
       sel.value = cfg.provider;
     }
     if (cfg.key) document.getElementById("aai-key").value = cfg.key;
-    if (cfg.model) document.getElementById("aai-model").value = cfg.model;
     if (cfg.url) document.getElementById("aai-url").value = cfg.url;
     syncUI();
+    // Chọn lại model đã lưu (nạp vào dropdown nếu danh sách chưa có)
+    const modelSel = document.getElementById("aai-model");
+    if (modelSel && cfg.model) {
+      if (![...modelSel.options].some((o) => o.value === cfg.model)) {
+        const o = document.createElement("option");
+        o.value = cfg.model;
+        o.textContent = cfg.model;
+        modelSel.insertBefore(
+          o,
+          modelSel.querySelector('option[value="__custom__"]'),
+        );
+      }
+      modelSel.value = cfg.model;
+    }
+    bindModelSelect();
+    // Đã có key thì tải danh sách model trực tiếp từ API (chạy nền)
+    if (cfg.key) refreshModelList(true);
   }
 
   // ---------- 6. Gọi API AI ----------
@@ -546,12 +701,12 @@
       // (Groq) chỉ trả đáp án cuối, tiết kiệm OTPM.
       const payload = {
         model: model,
-        temperature: 0.1,
+        temperature: 0,
         messages: [
           {
             role: "system",
             content:
-              "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown, càng ngắn gọn càng tốt.",
+              "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown, càng ngắn gọn càng tốt. Phải trả lời ĐỦ mọi câu được đưa vào, không bỏ câu nào.",
           },
           { role: "user", content: prompt },
         ],
@@ -731,6 +886,16 @@
   function buildPrompt(items) {
     const out = [];
     out.push("Giải các câu hỏi bài thi dưới đây (tiếng Việt).");
+    out.push("QUY TẮC BẮT BUỘC:");
+    out.push(
+      "- Trả lời ĐỦ TẤT CẢ các câu hỏi bên dưới, không bỏ sót câu nào, giữ đúng số thứ tự.",
+    );
+    out.push(
+      "- Không biết chắc thì vẫn phải chọn phương án có khả năng đúng nhất, tuyệt đối không bỏ trống.",
+    );
+    out.push(
+      "- Chỉ dựa vào nội dung câu hỏi và các phương án; chọn chính xác chữ cái của phương án đúng.",
+    );
     out.push(
       'Trả về CHÍNH XÁC một mảng JSON thuần túy (không markdown, không giải thích), mỗi phần tử theo 1 trong 3 dạng:',
     );
@@ -849,6 +1014,7 @@
     try {
       const reply = await aiCall('Trả lời đúng một từ: "OK"', cfg);
       updateStatus("AI OK ✓ " + String(reply).slice(0, 40), "aai-ok");
+      refreshModelList(true); // tải danh sách model theo key (chạy nền)
     } catch (e) {
       updateStatus(
         "AI LỖI: " + String(e.message || e).slice(0, 120),
@@ -887,65 +1053,99 @@
     // output tokens/phút giới hạn theo model). 429 đã tự retry trong aiCall.
     const BATCH = 5;
     const BATCH_GAP_MS = 4000;
+    const RETRY_BATCH = 3;
+    const RETRY_GAP_MS = 6000;
     let done = 0;
-    let failed = 0;
-    let offset = 0;
-    try {
-      while (offset < items.length) {
-        const slice = items.slice(offset, offset + BATCH);
-        offset += BATCH;
+
+    // Giải 1 lô câu → điền đáp án → trả về các câu CHƯA được điền
+    async function solveBatch(batch, cfgUse) {
+      let answers = [];
+      try {
+        const reply = await aiCall(buildPrompt(batch), cfgUse);
+        answers = parseJSON(reply);
+        if (!Array.isArray(answers))
+          throw new Error("AI không trả về mảng JSON");
+      } catch (e) {
+        console.warn("AI batch error", e);
         updateStatus(
-          "AI đang giải " +
-            Math.min(offset, items.length) +
-            "/" +
-            items.length +
-            " câu...",
+          "AI lỗi: " + String(e.message || e).slice(0, 90),
+          "aai-err",
         );
-        let answers = [];
+        await new Promise((r) => setTimeout(r, 5000));
+        return batch.slice();
+      }
+      const missed = batch.slice();
+      answers.forEach((ans) => {
+        const idx = (parseInt(ans && ans.i, 10) || 0) - 1;
+        const item = batch[idx];
+        if (!item) return;
+        let ok = false;
         try {
-          const reply = await aiCall(buildPrompt(slice), cfg);
-          answers = parseJSON(reply);
-          if (!Array.isArray(answers))
-            throw new Error("AI không trả về mảng JSON");
+          ok = applyAnswer(item, ans);
         } catch (e) {
-          console.warn("AI batch error", e);
-          failed += slice.length;
-          updateStatus(
-            "AI lỗi: " + String(e.message || e).slice(0, 90),
-            "aai-err",
-          );
-          await new Promise((r) => setTimeout(r, 5000));
-          continue;
+          console.warn("apply error", e);
         }
-        answers.forEach((ans) => {
-          const idx = (parseInt(ans && ans.i, 10) || 0) - 1;
-          const item = slice[idx];
-          if (!item) return;
-          let ok = false;
-          try {
-            ok = applyAnswer(item, ans);
-          } catch (e) {
-            console.warn("apply error", e);
-          }
-          if (ok) done++;
-          else failed++;
-        });
+        if (ok) {
+          done++;
+          const pos = missed.indexOf(item);
+          if (pos !== -1) missed.splice(pos, 1);
+        }
+      });
+      return missed;
+    }
+
+    // Chạy 1 lượt qua danh sách câu (lô `size` câu, nghỉ `gap` giữa các lô)
+    async function runPass(list, cfgUse, size, gap, label) {
+      const missedAll = [];
+      for (let i = 0; i < list.length; i += size) {
+        const slice = list.slice(i, i + size);
         updateStatus(
-          "AI xong " +
-            Math.min(offset, items.length) +
+          label +
+            " " +
+            Math.min(i + size, list.length) +
             "/" +
-            items.length +
-            " câu · " +
+            list.length +
+            " câu · đã điền " +
             done +
-            " điền · " +
-            failed +
-            " lỗi",
+            "/" +
+            items.length,
         );
+        const missed = await solveBatch(slice, cfgUse);
+        missedAll.push(...missed);
         // Nghỉ giữa các batch để không dồn rate limit
-        if (offset < items.length) {
-          await new Promise((r) => setTimeout(r, BATCH_GAP_MS));
+        if (i + size < list.length) {
+          await new Promise((r) => setTimeout(r, gap));
         }
       }
+      return missedAll;
+    }
+
+    try {
+      // Lượt 1: model người dùng chọn — lô 5 câu
+      let pending = await runPass(items, cfg, BATCH, BATCH_GAP_MS, "AI đang giải");
+      // Lượt 2: thử lại các câu lỗi / bị bỏ sót — lô 3 câu, nghỉ lâu hơn
+      if (pending.length) {
+        pending = await runPass(
+          pending,
+          cfg,
+          RETRY_BATCH,
+          RETRY_GAP_MS,
+          "AI thử lại",
+        );
+      }
+      // Lượt 3: model dự phòng (nhẹ, ổn định) cho các câu còn sót
+      const fb = FALLBACK_MODELS[cfg.provider] || "";
+      const using = (cfg.model || "").trim() || DEFAULT_MODELS[cfg.provider];
+      if (pending.length && fb && fb !== using) {
+        pending = await runPass(
+          pending,
+          Object.assign({}, cfg, { model: fb }),
+          RETRY_BATCH,
+          RETRY_GAP_MS,
+          "AI dự phòng",
+        );
+      }
+      const failed = pending.length;
       updateStatus(
         "AI hoàn tất: " +
           done +
@@ -966,6 +1166,16 @@
   // ---------- 11. Bindings + phím tắt ----------
   loadCfgToUI();
   document.getElementById("aai-provider").onchange = syncUI;
+  const modelRefreshBtn = document.getElementById("aai-model-refresh");
+  if (modelRefreshBtn) {
+    modelRefreshBtn.onclick = async (e) => {
+      const b = e.currentTarget;
+      b.textContent = "⏳";
+      await refreshModelList(true);
+      b.textContent = "⟳";
+      updateStatus("Đã tải danh sách model từ API!", "aai-ok");
+    };
+  }
   document.getElementById("aai-save").onclick = () => {
     readCfg(true);
     updateStatus("AI config đã lưu!", "aai-ok");
