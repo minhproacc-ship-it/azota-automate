@@ -193,7 +193,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
         };
         let base =
           provider === "custom"
-            ? (cfg.url || "").trim().replace(/\/+$/, "")
+            ? (cfg.url || "").trim().replace(/\\/+$/, "")
             : bases[provider];
         if (!base) throw new Error("Chưa nhập Base URL cho Custom!");
         url = base + "/chat/completions";
@@ -261,7 +261,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
           )
           .forEach((el) => el.remove());
         return (clone.innerText || clone.textContent || "")
-          .replace(/\s+/g, " ")
+          .replace(/\\s+/g, " ")
           .trim()
           .slice(0, 1200);
       } catch {
@@ -292,7 +292,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
                 .querySelectorAll("button, input, .font-medium")
                 .forEach((el) => el.remove());
               txt = (clone.innerText || clone.textContent || "")
-                .replace(/\s+/g, " ")
+                .replace(/\\s+/g, " ")
                 .trim();
             } catch {
               txt = "";
@@ -323,7 +323,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
             .forEach((el) => el.remove());
           const raw = clone.innerText || clone.textContent || "";
           const txt = String(raw)
-            .replace(/^\s*[a-hA-H]\s*[).:\]-]\s*/, "")
+            .replace(/^\\s*[a-hA-H]\\s*[).:\\]-]\\s*/, "")
             .trim();
           const letter = (
             getSubPart(opt) ||
@@ -370,7 +370,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
         }
         if (it.type === "essay") out.push("(tự luận)");
       });
-      return out.join("\n");
+      return out.join("\\n");
     }
 
     // Tách JSON từ câu trả lời của AI (bỏ ```json```, lấy đoạn [ ... ])
