@@ -33,7 +33,7 @@ def replace_once(text, old, new, label):
 def replace_all(text, old, new, label, expect):
     n = text.count(old)
     if n != expect:
-        print("FAIL [%s] marker xuất hiện %d lần (cần %d): %r" % (label, n, expect, old[:80]))
+        print("FAIL [%s] marker xuất hiện %d lần (cần %d): %r" % (label, n, old[:80]))
         sys.exit(1)
     return text.replace(old, new)
 
@@ -105,7 +105,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
     const AI_CFG_KEY = "skappa_ai_cfg";
     const AI_DEFAULT_MODELS = {
       gemini: "gemini-2.0-flash",
-      groq: "llama-3.1-8b-instant",
+      groq: "qwen/qwen3-32b",
       openrouter: "meta-llama/llama-3.3-70b-instruct:free",
       custom: "",
     };
@@ -131,13 +131,13 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
       const note = document.getElementById("sk-ai-note");
       const hints = {
         gemini: "Key free tại aistudio.google.com → Get API key (model mặc định gemini-2.0-flash)",
-        groq: "Key free tại console.groq.com → API Keys",
+        groq: "Key free tại console.groq.com → API Keys · bị 429 thì script tự nghỉ & thử lại",
         openrouter: "Key free tại openrouter.ai/keys · chọn model có đuôi :free",
         custom: "Điền Base URL (vd https://api.openai.com/v1) + API key + model",
       };
       const placeholders = {
         gemini: "Model (trống = gemini-2.0-flash)",
-        groq: "Model (trống = llama-3.1-8b-instant)",
+        groq: "Model (trống = qwen/qwen3-32b)",
         openrouter: "Model (trống = llama-3.3-70b:free)",
         custom: "Model (vd gpt-4o-mini, qwen2.5:7b...)",
       };
@@ -201,51 +201,104 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
           "Content-Type": "application/json",
           Authorization: "Bearer " + apiKey,
         };
-        body = JSON.stringify({
+        // Model reasoning (qwen3, deepseek-r1, gpt-oss...) trả chuỗi suy luận
+        // dài -> đốt output tokens -> 429 rất nhanh. reasoning_format "hidden"
+        // (Groq) chỉ trả đáp án cuối, tiết kiệm OTPM.
+        const payload = {
           model: model,
           temperature: 0.1,
           messages: [
             {
               role: "system",
               content:
-                "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown.",
+                "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown, càng ngắn gọn càng tốt.",
             },
             { role: "user", content: prompt },
           ],
-        });
+        };
+        if (
+          provider === "groq" &&
+          /qwen|deepseek|qwq|gpt-oss|distill|-r1/i.test(model)
+        ) {
+          payload.reasoning_format = "hidden";
+        }
+        body = JSON.stringify(payload);
       }
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 90000);
       let text = "";
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers,
-          body,
-          signal: ctrl.signal,
-        });
-        if (!res.ok) {
-          let detail = "";
+      const MAX_RETRY = 3;
+      let attempt = 0;
+      let strippedReasoning = false;
+      for (;;) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 90000);
+        let res;
+        try {
+          res = await fetch(url, {
+            method: "POST",
+            headers,
+            body,
+            signal: ctrl.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (provider === "gemini") {
+            text = ((data.candidates || [])[0]?.content?.parts || [])
+              .map((p) => p.text || "")
+              .join("");
+          } else {
+            text = ((data.choices || [])[0]?.message?.content || "").trim();
+          }
+          break;
+        }
+        let detail = "";
+        try {
+          detail = (await res.text()).slice(0, 300);
+        } catch {
+          /* ignore */
+        }
+        // 429 rate limit -> nghỉ rồi thử lại (backoff 15s/30s/45s)
+        if (res.status === 429 && attempt < MAX_RETRY) {
+          attempt++;
+          const ra = parseInt(res.headers.get("retry-after") || "0", 10);
+          const wait = ra > 0 ? ra * 1000 : 15000 * attempt;
+          console.warn(
+            "[Azota AI] 429 rate limit — nghỉ " +
+              Math.round(wait / 1000) +
+              "s rồi thử lại (" +
+              attempt +
+              "/" +
+              MAX_RETRY +
+              ")",
+          );
+          await new Promise((r) => setTimeout(r, wait));
+          continue;
+        }
+        // 400 do reasoning_format không được hỗ trợ -> bỏ param, thử lại 1 lần
+        if (
+          res.status === 400 &&
+          !strippedReasoning &&
+          /reasoning_format/i.test(detail)
+        ) {
+          strippedReasoning = true;
           try {
-            detail = (await res.text()).slice(0, 300);
+            const obj = JSON.parse(body);
+            delete obj.reasoning_format;
+            body = JSON.stringify(obj);
+            console.warn(
+              "[Azota AI] model không nhận reasoning_format — đã bỏ param",
+            );
+            continue;
           } catch {
             /* ignore */
           }
-          throw new Error(
-            "HTTP " + res.status + (detail ? " — " + detail : ""),
-          );
         }
-        const data = await res.json();
-        if (provider === "gemini") {
-          text = ((data.candidates || [])[0]?.content?.parts || [])
-            .map((p) => p.text || "")
-            .join("");
-        } else {
-          text = ((data.choices || [])[0]?.message?.content || "").trim();
-        }
-      } finally {
-        clearTimeout(timer);
+        throw new Error(
+          "HTTP " + res.status + (detail ? " — " + detail : ""),
+        );
       }
       if (!text) throw new Error("AI trả về rỗng — kiểm tra key/model.");
       return text;
@@ -463,7 +516,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
       }
     };
 
-    // AI ANSWER: thu thập đề → gọi AI theo lô 8 câu → điền đáp án
+    // AI ANSWER: thu thập đề → gọi AI theo lô 5 câu → điền đáp án
     window.skAIAnswer = async function () {
       if (isResultPage()) {
         updateStatus("AI: không chạy ở trang kết quả!");
@@ -490,7 +543,10 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
       btn.innerText = "■ AI...";
       btn.classList.add("active");
 
-      const BATCH = 8;
+      // Batch nhỏ + nghỉ giữa các lượt gọi để tránh 429 (Groq free ~30 req/phút,
+      // output tokens/phút giới hạn theo model). 429 đã tự retry trong skAICall.
+      const BATCH = 5;
+      const BATCH_GAP_MS = 4000;
       let done = 0;
       let failed = 0;
       let offset = 0;
@@ -515,7 +571,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
             console.warn("skAIAnswer batch error", e);
             failed += slice.length;
             updateStatus("AI lỗi: " + String(e.message || e).slice(0, 90));
-            await new Promise((r) => setTimeout(r, 800));
+            await new Promise((r) => setTimeout(r, 5000));
             continue;
           }
           answers.forEach((ans) => {
@@ -542,6 +598,10 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
               failed +
               " lỗi",
           );
+          // Nghỉ giữa các batch để không dồn rate limit
+          if (offset < items.length) {
+            await new Promise((r) => setTimeout(r, BATCH_GAP_MS));
+          }
         }
         updateStatus(
           "AI hoàn tất: " +
