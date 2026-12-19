@@ -80,8 +80,9 @@ HTML_AI = """
             <input type="password" id="sk-ai-key" class="sk-input" placeholder="Dán API key AI free vào đây" autocomplete="off" spellcheck="false">
             <button type="button" class="sk-ai-eye" id="sk-ai-eye" title="Hiện/ẩn API key">👁</button>
         </div>
-        <div class="sk-row">
-            <input type="text" id="sk-ai-model" class="sk-input" placeholder="Model (trống = mặc định)" autocomplete="off" spellcheck="false">
+        <div class="sk-ai-key-row">
+            <select id="sk-ai-model" class="sk-input"></select>
+            <button type="button" class="sk-ai-eye" id="sk-ai-model-refresh" title="Tải danh sách model từ API theo key">⟳</button>
         </div>
         <div class="sk-row" id="sk-ai-url-row" style="display:none">
             <input type="text" id="sk-ai-url" class="sk-input" placeholder="Base URL (Custom): https://.../v1" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -105,10 +106,154 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
     const AI_CFG_KEY = "skappa_ai_cfg";
     const AI_DEFAULT_MODELS = {
       gemini: "gemini-2.0-flash",
-      groq: "qwen/qwen3-32b",
+      groq: "openai/gpt-oss-120b",
       openrouter: "meta-llama/llama-3.3-70b-instruct:free",
       custom: "",
     };
+    // Danh sách model dựng sẵn (hiện ngay khi chưa tải được danh sách từ API)
+    const AI_STATIC_MODELS = {
+      gemini: [
+        "gemini-2.0-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+      ],
+      groq: [
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3-32b",
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "moonshotai/kimi-k2-instruct",
+      ],
+      openrouter: [
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "deepseek/deepseek-chat-v3-0324:free",
+      ],
+      custom: [],
+    };
+    // Model dự phòng cho lượt 3: nhẹ, ổn định, dùng khi câu còn sót sau 2 lượt
+    const AI_FALLBACK_MODELS = {
+      gemini: "gemini-2.5-flash",
+      groq: "openai/gpt-oss-20b",
+      openrouter: "meta-llama/llama-3.3-70b-instruct:free",
+      custom: "",
+    };
+
+    // ---------- Model picker (dropdown, tự tải danh sách model theo key) ----------
+    async function skFetchModels(cfg) {
+      const provider = cfg.provider || "gemini";
+      const key = (cfg.key || "").trim();
+      try {
+        if (provider === "groq") {
+          if (!key) return [];
+          const r = await fetch("https://api.groq.com/openai/v1/models", {
+            method: "GET",
+            headers: { Authorization: "Bearer " + key },
+          });
+          if (!r.ok) return [];
+          const d = await r.json();
+          return (d.data || []).map((m) => String(m.id || "")).sort();
+        }
+        if (provider === "openrouter") {
+          const r = await fetch("https://openrouter.ai/api/v1/models", {
+            method: "GET",
+          });
+          if (!r.ok) return [];
+          const d = await r.json();
+          return (d.data || [])
+            .map((m) => String(m.id || ""))
+            .filter((id) => /:free$/i.test(id))
+            .sort();
+        }
+        if (provider === "gemini") {
+          if (!key) return [];
+          const r = await fetch(
+            "https://generativelanguage.googleapis.com/v1beta/models?key=" +
+              encodeURIComponent(key),
+            { method: "GET" },
+          );
+          if (!r.ok) return [];
+          const d = await r.json();
+          return (d.models || [])
+            .map((m) => String(m.name || "").replace(/^models\\//, ""))
+            .filter(
+              (n) =>
+                /gemini/i.test(n) &&
+                !/embedding|aqa|tts|image|audio|veo/i.test(n),
+            );
+        }
+      } catch {
+        /* ignore */
+      }
+      return [];
+    }
+
+    function skPopulateModels(models, keep) {
+      const sel = document.getElementById("sk-ai-model");
+      if (!sel) return;
+      const provider =
+        (document.getElementById("sk-ai-provider")?.value || "gemini").trim() ||
+        "gemini";
+      const def = AI_DEFAULT_MODELS[provider] || "";
+      const list = (
+        models && models.length ? models : AI_STATIC_MODELS[provider] || []
+      ).slice();
+      const current =
+        keep !== undefined
+          ? keep
+          : sel.value && sel.value !== "__custom__"
+            ? sel.value
+            : "";
+      sel.innerHTML = "";
+      const optDef = document.createElement("option");
+      optDef.value = "";
+      optDef.textContent = def ? "(mặc định) " + def : "(mặc định)";
+      sel.appendChild(optDef);
+      if (current && current !== def && !list.includes(current)) {
+        list.unshift(current);
+      }
+      list.forEach((m) => {
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        sel.appendChild(o);
+      });
+      const optCustom = document.createElement("option");
+      optCustom.value = "__custom__";
+      optCustom.textContent = "✏️ Nhập model khác...";
+      sel.appendChild(optCustom);
+      sel.value = current && list.includes(current) ? current : "";
+    }
+
+    function skBindModelSelect() {
+      const sel = document.getElementById("sk-ai-model");
+      if (!sel || sel.dataset.bound) return;
+      sel.dataset.bound = "1";
+      sel.addEventListener("change", () => {
+        if (sel.value !== "__custom__") return;
+        const m = (prompt("Nhập tên model (vd: qwen/qwen3-32b):", "") || "")
+          .trim();
+        if (m) {
+          const o = document.createElement("option");
+          o.value = m;
+          o.textContent = m;
+          sel.insertBefore(
+            o,
+            sel.querySelector('option[value="__custom__"]'),
+          );
+          sel.value = m;
+        } else {
+          sel.value = "";
+        }
+      });
+    }
+
+    async function skRefreshModelList(live) {
+      let list = [];
+      if (live) list = await skFetchModels(skReadAICfg(false));
+      skPopulateModels(list);
+    }
 
     function skReadAICfg(save) {
       const cfg = {
@@ -116,7 +261,10 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
           (document.getElementById("sk-ai-provider")?.value || "gemini").trim() ||
           "gemini",
         key: (document.getElementById("sk-ai-key")?.value || "").trim(),
-        model: (document.getElementById("sk-ai-model")?.value || "").trim(),
+        model: (() => {
+          const v = (document.getElementById("sk-ai-model")?.value || "").trim();
+          return v === "__custom__" ? "" : v;
+        })(),
         url: (document.getElementById("sk-ai-url")?.value || "").trim(),
       };
       if (save) localStorage.setItem(AI_CFG_KEY, JSON.stringify(cfg));
@@ -126,22 +274,16 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
     function skSyncAIUI() {
       const provider =
         document.getElementById("sk-ai-provider")?.value || "gemini";
-      const modelInput = document.getElementById("sk-ai-model");
       const urlRow = document.getElementById("sk-ai-url-row");
       const note = document.getElementById("sk-ai-note");
       const hints = {
-        gemini: "Key free tại aistudio.google.com → Get API key (model mặc định gemini-2.0-flash)",
-        groq: "Key free tại console.groq.com → API Keys · bị 429 thì script tự nghỉ & thử lại",
+        gemini: "Key free tại aistudio.google.com → Get API key · chọn model trong danh sách",
+        groq: "Key free tại console.groq.com → API Keys · chọn model (gpt-oss-120b mạnh nhất) · 429 tự nghỉ & thử lại",
         openrouter: "Key free tại openrouter.ai/keys · chọn model có đuôi :free",
-        custom: "Điền Base URL (vd https://api.openai.com/v1) + API key + model",
+        custom: "Điền Base URL (vd https://api.openai.com/v1) + API key + chọn/nhập model",
       };
-      const placeholders = {
-        gemini: "Model (trống = gemini-2.0-flash)",
-        groq: "Model (trống = qwen/qwen3-32b)",
-        openrouter: "Model (trống = llama-3.3-70b:free)",
-        custom: "Model (vd gpt-4o-mini, qwen2.5:7b...)",
-      };
-      if (modelInput) modelInput.placeholder = placeholders[provider] || "";
+      // Nạp danh sách model tĩnh (không giữ lựa chọn cũ khi đổi provider)
+      skPopulateModels(null, "");
       if (urlRow) urlRow.style.display = provider === "custom" ? "block" : "none";
       if (note) note.textContent = hints[provider] || "";
     }
@@ -162,9 +304,25 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
         sel.value = cfg.provider;
       }
       if (cfg.key) document.getElementById("sk-ai-key").value = cfg.key;
-      if (cfg.model) document.getElementById("sk-ai-model").value = cfg.model;
       if (cfg.url) document.getElementById("sk-ai-url").value = cfg.url;
       skSyncAIUI();
+      // Chọn lại model đã lưu (nạp vào dropdown nếu danh sách chưa có)
+      const modelSel = document.getElementById("sk-ai-model");
+      if (modelSel && cfg.model) {
+        if (![...modelSel.options].some((o) => o.value === cfg.model)) {
+          const o = document.createElement("option");
+          o.value = cfg.model;
+          o.textContent = cfg.model;
+          modelSel.insertBefore(
+            o,
+            modelSel.querySelector('option[value="__custom__"]'),
+          );
+        }
+        modelSel.value = cfg.model;
+      }
+      skBindModelSelect();
+      // Đã có key thì tải danh sách model trực tiếp từ API (chạy nền)
+      if (cfg.key) skRefreshModelList(true);
     }
 
     // Gọi API AI (Gemini native hoặc OpenAI-compatible) — trả về text reply
@@ -206,12 +364,12 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
         // (Groq) chỉ trả đáp án cuối, tiết kiệm OTPM.
         const payload = {
           model: model,
-          temperature: 0.1,
+          temperature: 0,
           messages: [
             {
               role: "system",
               content:
-                "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown, càng ngắn gọn càng tốt.",
+                "Bạn là trợ lý giải bài thi tiếng Việt. Luôn trả về JSON thuần, không markdown, càng ngắn gọn càng tốt. Phải trả lời ĐỦ mọi câu được đưa vào, không bỏ câu nào.",
             },
             { role: "user", content: prompt },
           ],
@@ -394,6 +552,16 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
     function skBuildAIPrompt(items) {
       const out = [];
       out.push("Giải các câu hỏi bài thi dưới đây (tiếng Việt).");
+      out.push("QUY TẮC BẮT BUỘC:");
+      out.push(
+        "- Trả lời ĐỦ TẤT CẢ các câu hỏi bên dưới, không bỏ sót câu nào, giữ đúng số thứ tự.",
+      );
+      out.push(
+        "- Không biết chắc thì vẫn phải chọn phương án có khả năng đúng nhất, tuyệt đối không bỏ trống.",
+      );
+      out.push(
+        "- Chỉ dựa vào nội dung câu hỏi và các phương án; chọn chính xác chữ cái của phương án đúng.",
+      );
       out.push(
         'Trả về CHÍNH XÁC một mảng JSON thuần túy (không markdown, không giải thích), mỗi phần tử theo 1 trong 3 dạng:',
       );
@@ -511,6 +679,7 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
       try {
         const reply = await skAICall('Trả lời đúng một từ: "OK"', cfg);
         updateStatus("AI OK ✓ " + String(reply).slice(0, 40));
+        skRefreshModelList(true); // tải danh sách model theo key (chạy nền)
       } catch (e) {
         updateStatus("AI LỖI: " + String(e.message || e).slice(0, 120));
       }
@@ -547,62 +716,97 @@ JS_AI = """    // --- AI Auto Answer (phiên bản ai-builtin) ---
       // output tokens/phút giới hạn theo model). 429 đã tự retry trong skAICall.
       const BATCH = 5;
       const BATCH_GAP_MS = 4000;
+      const RETRY_BATCH = 3;
+      const RETRY_GAP_MS = 6000;
       let done = 0;
-      let failed = 0;
-      let offset = 0;
-      try {
-        while (offset < items.length) {
-          const slice = items.slice(offset, offset + BATCH);
-          offset += BATCH;
-          updateStatus(
-            "AI đang giải " +
-              Math.min(offset, items.length) +
-              "/" +
-              items.length +
-              " câu...",
-          );
-          let answers = [];
+
+      // Giải 1 lô câu → điền đáp án → trả về các câu CHƯA được điền
+      async function skSolveBatch(batch, cfgUse) {
+        let answers = [];
+        try {
+          const reply = await skAICall(skBuildAIPrompt(batch), cfgUse);
+          answers = skParseAIJSON(reply);
+          if (!Array.isArray(answers))
+            throw new Error("AI không trả về mảng JSON");
+        } catch (e) {
+          console.warn("skAIAnswer batch error", e);
+          updateStatus("AI lỗi: " + String(e.message || e).slice(0, 90));
+          await new Promise((r) => setTimeout(r, 5000));
+          return batch.slice();
+        }
+        const missed = batch.slice();
+        answers.forEach((ans) => {
+          const idx = (parseInt(ans && ans.i, 10) || 0) - 1;
+          const item = batch[idx];
+          if (!item) return;
+          let ok = false;
           try {
-            const reply = await skAICall(skBuildAIPrompt(slice), cfg);
-            answers = skParseAIJSON(reply);
-            if (!Array.isArray(answers))
-              throw new Error("AI không trả về mảng JSON");
+            ok = skApplyAIAnswer(item, ans);
           } catch (e) {
-            console.warn("skAIAnswer batch error", e);
-            failed += slice.length;
-            updateStatus("AI lỗi: " + String(e.message || e).slice(0, 90));
-            await new Promise((r) => setTimeout(r, 5000));
-            continue;
+            console.warn("apply error", e);
           }
-          answers.forEach((ans) => {
-            const idx = (parseInt(ans && ans.i, 10) || 0) - 1;
-            const item = slice[idx];
-            if (!item) return;
-            let ok = false;
-            try {
-              ok = skApplyAIAnswer(item, ans);
-            } catch (e) {
-              console.warn("apply error", e);
-            }
-            if (ok) done++;
-            else failed++;
-          });
+          if (ok) {
+            done++;
+            const pos = missed.indexOf(item);
+            if (pos !== -1) missed.splice(pos, 1);
+          }
+        });
+        return missed;
+      }
+
+      // Chạy 1 lượt qua danh sách câu (lô `size` câu, nghỉ `gap` giữa các lô)
+      async function skRunPass(list, cfgUse, size, gap, label) {
+        const missedAll = [];
+        for (let i = 0; i < list.length; i += size) {
+          const slice = list.slice(i, i + size);
           updateStatus(
-            "AI xong " +
-              Math.min(offset, items.length) +
+            label +
+              " " +
+              Math.min(i + size, list.length) +
               "/" +
-              items.length +
-              " câu · " +
+              list.length +
+              " câu · đã điền " +
               done +
-              " điền · " +
-              failed +
-              " lỗi",
+              "/" +
+              items.length,
           );
+          const missed = await skSolveBatch(slice, cfgUse);
+          missedAll.push(...missed);
           // Nghỉ giữa các batch để không dồn rate limit
-          if (offset < items.length) {
-            await new Promise((r) => setTimeout(r, BATCH_GAP_MS));
+          if (i + size < list.length) {
+            await new Promise((r) => setTimeout(r, gap));
           }
         }
+        return missedAll;
+      }
+
+      try {
+        // Lượt 1: model người dùng chọn — lô 5 câu
+        let pending = await skRunPass(items, cfg, BATCH, BATCH_GAP_MS, "AI đang giải");
+        // Lượt 2: thử lại các câu lỗi / bị bỏ sót — lô 3 câu, nghỉ lâu hơn
+        if (pending.length) {
+          pending = await skRunPass(
+            pending,
+            cfg,
+            RETRY_BATCH,
+            RETRY_GAP_MS,
+            "AI thử lại",
+          );
+        }
+        // Lượt 3: model dự phòng (nhẹ, ổn định) cho các câu còn sót
+        const fb = AI_FALLBACK_MODELS[cfg.provider] || "";
+        const using =
+          (cfg.model || "").trim() || AI_DEFAULT_MODELS[cfg.provider];
+        if (pending.length && fb && fb !== using) {
+          pending = await skRunPass(
+            pending,
+            Object.assign({}, cfg, { model: fb }),
+            RETRY_BATCH,
+            RETRY_GAP_MS,
+            "AI dự phòng",
+          );
+        }
+        const failed = pending.length;
         updateStatus(
           "AI hoàn tất: " +
             done +
@@ -627,6 +831,16 @@ JS_MARKER = "    // --- 6. Tiện ích & Event Binding ---\n"
 JS_BIND = """    // --- AI Auto Answer: nạp config + gắn sự kiện ---
     skLoadAICfgToUI();
     document.getElementById("sk-ai-provider").onchange = skSyncAIUI;
+    const skModelRefreshBtn = document.getElementById("sk-ai-model-refresh");
+    if (skModelRefreshBtn) {
+      skModelRefreshBtn.onclick = async (e) => {
+        const b = e.currentTarget;
+        b.textContent = "⏳";
+        await skRefreshModelList(true);
+        b.textContent = "⟳";
+        updateStatus("Đã tải danh sách model từ API!");
+      };
+    }
     document.getElementById("aiSaveBtn").onclick = () => {
       skReadAICfg(true);
       updateStatus("AI config đã lưu!");
