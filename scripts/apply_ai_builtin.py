@@ -33,7 +33,7 @@ def replace_once(text, old, new, label):
 def replace_all(text, old, new, label, expect):
     n = text.count(old)
     if n != expect:
-        print("FAIL [%s] marker xuất hiện %d lần (cần %d): %r" % (label, n, old[:80]))
+        print("FAIL [%s] marker xuất hiện %d lần (cần %d): %r" % (label, n, expect, old[:80]))
         sys.exit(1)
     return text.replace(old, new)
 
