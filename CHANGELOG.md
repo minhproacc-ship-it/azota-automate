@@ -54,3 +54,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Multiple question selector fallback chain
+- Essay native setter for React-controlled textareas
+- Pilot pause/resume state management
+- Info icon tooltip toggle behavior
+
+## [14.0.0] — 2026-05-01
+
+### Added
+- Result page answer extraction
+- Highlight correct answers on result page
+- Quick Fill ABCD buttons
+- Random answer mode
+
+### Changed
+- Simplified DB key structure
+
+## [13.0.0] — 2026-04-10
+
+### Added
+- Initial Learn/Review system
+- LocalStorage memory backend
+- Keyboard shortcuts (Alt+L/R/P/S)
+- Toggle visibility with backtick (`) key
